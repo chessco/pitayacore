@@ -616,7 +616,26 @@ export class WhatsappWebProvider
           match = [...allMessages].reverse().find(matchesCandidate);
         }
 
-        if (!match?.id?._serialized) {
+        const extractSerializedId = (m: any): string | null => {
+          const direct =
+            m?.id?._serialized ||
+            m?.__x_id?._serialized ||
+            (typeof m?.id?.toString === 'function' ? m.id.toString() : null);
+          if (direct && direct !== '[object Object]') return String(direct);
+          if (m?.id?.id) {
+            const remote =
+              m.id.remote?._serialized ||
+              m.id.remote ||
+              m.to?._serialized ||
+              m.to ||
+              targetChatId;
+            const prefix = m.id.fromMe || m.fromMe ? 'true' : 'false';
+            return `${prefix}_${remote}_${m.id.id}`;
+          }
+          return null;
+        };
+
+        if (!match) {
           const recentFromMe = [...allMessages]
             .reverse()
             .filter(
@@ -627,7 +646,7 @@ export class WhatsappWebProvider
             )
             .slice(0, 3)
             .map((m: any) => ({
-              id: m?.id?._serialized,
+              id: extractSerializedId(m),
               t: m?.t,
               to: m?.to?._serialized || m?.to,
               bodyPrefix: String(m?.body || m?.caption || '').slice(0, 40),
@@ -644,9 +663,12 @@ export class WhatsappWebProvider
             },
           };
         }
+        const resolvedId =
+          extractSerializedId(match) ||
+          `local_${targetChatId}_${match.t || Date.now()}`;
         return {
           recovered: {
-            id: { _serialized: match.id._serialized },
+            id: { _serialized: resolvedId },
             to: match.to?._serialized || targetChatId,
           },
           diag: null,
