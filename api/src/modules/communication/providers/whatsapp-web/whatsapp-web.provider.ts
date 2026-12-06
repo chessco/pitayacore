@@ -239,64 +239,19 @@ export class WhatsappWebProvider
       const message = await client.sendMessage(chatId, content);
       if (message) {
         createdMessageWaiter.cancel();
+        // sendMessage confirms that WhatsApp Web accepted the message locally.
+        // Delivery acknowledgements are asynchronous and can arrive before this
+        // promise resolves (especially for LID chats), so they must not turn an
+        // accepted message into a false failed notification.
+        return { id: message.id, to: message.to, accepted: true };
       }
-      if (!message) {
-        const createdMessage = await createdMessageWaiter.promise;
-        if (createdMessage?.id?._serialized) {
-          return {
-            id: createdMessage.id,
-            to: createdMessage.to || chatId,
-            accepted: true,
-          };
-        }
-        // whatsapp-web.js can return undefined after WhatsApp has already
-        // accepted the message. Recover it from the live chat instead of
-        // retrying and sending a duplicate.
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        const recoveredMessage = await (client as any).pupPage.evaluate(
-          (
-            targetChatId: string,
-            expectedContent: string,
-            minimumTime: number,
-          ) => {
-            const collections = (window as any).require('WAWebCollections');
-            const chat = collections.Chat.get(targetChatId);
-            const messages = chat?.msgs?.getModelsArray?.() || [];
-            const match = [...messages]
-              .reverse()
-              .find(
-                (candidate: any) =>
-                  candidate.id?.fromMe &&
-                  (candidate.body === expectedContent ||
-                    candidate.caption === expectedContent) &&
-                  candidate.t >= minimumTime,
-              );
-            if (!match?.id?._serialized) return null;
-            return {
-              id: { _serialized: match.id._serialized },
-              to: match.to?._serialized || targetChatId,
-            };
-          },
-          chatId,
-          content,
-          sentAfter,
-        );
-        if (!recoveredMessage) {
-          throw new Error(
-            'WhatsApp no devolvió confirmación del mensaje enviado',
-          );
-        }
-        return {
-          id: recoveredMessage.id,
-          to: recoveredMessage.to,
-          accepted: true,
-        };
-      }
-      // sendMessage confirms that WhatsApp Web accepted the message locally.
-      // Delivery acknowledgements are asynchronous and can arrive before this
-      // promise resolves (especially for LID chats), so they must not turn an
-      // accepted message into a false failed notification.
-      return { id: message.id, to: message.to, accepted: true };
+      return await this.recoverAcceptedOutboundMessage(
+        client,
+        chatId,
+        content,
+        sentAfter,
+        createdMessageWaiter,
+      );
     } catch (error) {
       this.logger.error(
         `Failed to send message for tenant ${tenantId}, channel ${channelId}`,
@@ -373,10 +328,27 @@ export class WhatsappWebProvider
     }
 
     const chatId = await this.resolveChatId(client, to);
+    const caption = opts.caption || '';
+    const sentAfter = Math.floor(Date.now() / 1000) - 2;
+    const createdMessageWaiter = this.waitForCreatedOutboundMessage(
+      clientKey,
+      chatId,
+      caption,
+    );
     const message = await client.sendMessage(chatId, media, {
       caption: opts.caption || undefined,
     });
-    return { id: message.id, to: message.to, accepted: true };
+    if (message) {
+      createdMessageWaiter.cancel();
+      return { id: message.id, to: message.to, accepted: true };
+    }
+    return await this.recoverAcceptedOutboundMessage(
+      client,
+      chatId,
+      caption,
+      sentAfter,
+      createdMessageWaiter,
+    );
   }
 
   /**
@@ -586,6 +558,75 @@ export class WhatsappWebProvider
         waiter.resolve(ack >= 1);
       }
     });
+  }
+
+  private async recoverAcceptedOutboundMessage(
+    client: Client,
+    chatId: string,
+    content: string,
+    sentAfter: number,
+    createdMessageWaiter: {
+      promise: Promise<Message | undefined>;
+      cancel: () => void;
+    },
+  ): Promise<{ id: { _serialized: string }; to: string; accepted: true }> {
+    const createdMessage = await createdMessageWaiter.promise;
+    if (createdMessage?.id?._serialized) {
+      return {
+        id: createdMessage.id,
+        to: (createdMessage.to as any) || chatId,
+        accepted: true,
+      };
+    }
+
+    // whatsapp-web.js can return undefined after WhatsApp has already
+    // accepted the message. Recover it from the live chat (or global Msg
+    // collection when WhatsApp rewrites @c.us <-> @lid) instead of retrying.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const recoveredMessage = await (client as any).pupPage.evaluate(
+      (
+        targetChatId: string,
+        expectedContent: string,
+        minimumTime: number,
+      ) => {
+        const collections = (window as any).require('WAWebCollections');
+        const matchesCandidate = (candidate: any) => {
+          if (!candidate?.id?.fromMe) return false;
+          if ((candidate.t || 0) < minimumTime) return false;
+          if (!expectedContent) return true;
+          return (
+            candidate.body === expectedContent ||
+            candidate.caption === expectedContent
+          );
+        };
+
+        const chat = collections.Chat.get(targetChatId);
+        const chatMessages = chat?.msgs?.getModelsArray?.() || [];
+        let match = [...chatMessages].reverse().find(matchesCandidate);
+
+        if (!match && collections.Msg?.getModelsArray) {
+          const allMessages = collections.Msg.getModelsArray() || [];
+          match = [...allMessages].reverse().find(matchesCandidate);
+        }
+
+        if (!match?.id?._serialized) return null;
+        return {
+          id: { _serialized: match.id._serialized },
+          to: match.to?._serialized || targetChatId,
+        };
+      },
+      chatId,
+      content,
+      sentAfter,
+    );
+    if (!recoveredMessage) {
+      throw new Error('WhatsApp no devolvió confirmación del mensaje enviado');
+    }
+    return {
+      id: recoveredMessage.id,
+      to: recoveredMessage.to,
+      accepted: true,
+    };
   }
 
   private waitForCreatedOutboundMessage(

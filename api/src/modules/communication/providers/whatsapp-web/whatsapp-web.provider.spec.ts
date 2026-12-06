@@ -234,4 +234,28 @@ describe('WhatsappWebProvider outgoing messages', () => {
       caption: 'Tu orden',
     });
   });
+
+  it('recovers an accepted media message when sendMessage returns undefined', async () => {
+    const client = makeClient();
+    const media = { mimetype: 'image/png' };
+    (MessageMedia.fromUrl as jest.Mock).mockResolvedValue(media);
+    client.getNumberId.mockResolvedValue({ _serialized: 'client@lid' });
+    client.sendMessage.mockResolvedValue(undefined);
+    client.pupPage.evaluate.mockResolvedValue({
+      id: { _serialized: 'media-recovered-1' },
+      to: 'client@lid',
+    });
+    registerClient(client);
+
+    await expect(
+      provider.sendMedia(tenantId, channelId, '6442221844', {
+        imageUrl: 'https://example.test/qr.png',
+        caption: 'Tu orden',
+      }),
+    ).resolves.toEqual({
+      id: { _serialized: 'media-recovered-1' },
+      to: 'client@lid',
+      accepted: true,
+    });
+  });
 });
