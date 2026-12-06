@@ -583,7 +583,7 @@ export class WhatsappWebProvider
     // accepted the message. Recover it from the live chat (or global Msg
     // collection when WhatsApp rewrites @c.us <-> @lid) instead of retrying.
     await new Promise((resolve) => setTimeout(resolve, 250));
-    const recoveredMessage = await (client as any).pupPage.evaluate(
+    const recovery = await (client as any).pupPage.evaluate(
       (
         targetChatId: string,
         expectedContent: string,
@@ -591,8 +591,15 @@ export class WhatsappWebProvider
       ) => {
         const collections = (window as any).require('WAWebCollections');
         const matchesCandidate = (candidate: any) => {
-          if (!candidate?.id?.fromMe) return false;
-          if ((candidate.t || 0) < minimumTime) return false;
+          const isFromMe = Boolean(
+            candidate?.id?.fromMe ||
+              candidate?.fromMe ||
+              candidate?.id?._serialized?.startsWith?.('true_'),
+          );
+          if (!isFromMe) return false;
+          if (typeof candidate?.t === 'number' && candidate.t < minimumTime) {
+            return false;
+          }
           if (!expectedContent) return true;
           return (
             candidate.body === expectedContent ||
@@ -604,22 +611,58 @@ export class WhatsappWebProvider
         const chatMessages = chat?.msgs?.getModelsArray?.() || [];
         let match = [...chatMessages].reverse().find(matchesCandidate);
 
-        if (!match && collections.Msg?.getModelsArray) {
-          const allMessages = collections.Msg.getModelsArray() || [];
+        const allMessages = collections.Msg?.getModelsArray?.() || [];
+        if (!match && allMessages.length > 0) {
           match = [...allMessages].reverse().find(matchesCandidate);
         }
 
-        if (!match?.id?._serialized) return null;
+        if (!match?.id?._serialized) {
+          const recentFromMe = [...allMessages]
+            .reverse()
+            .filter(
+              (m: any) =>
+                m?.id?.fromMe ||
+                m?.fromMe ||
+                m?.id?._serialized?.startsWith?.('true_'),
+            )
+            .slice(0, 3)
+            .map((m: any) => ({
+              id: m?.id?._serialized,
+              t: m?.t,
+              to: m?.to?._serialized || m?.to,
+              bodyPrefix: String(m?.body || m?.caption || '').slice(0, 40),
+            }));
+          return {
+            recovered: null,
+            diag: {
+              targetChatId,
+              chatFound: Boolean(chat),
+              chatMsgsCount: chatMessages.length,
+              totalMsgsCount: allMessages.length,
+              minimumTime,
+              recentFromMe,
+            },
+          };
+        }
         return {
-          id: { _serialized: match.id._serialized },
-          to: match.to?._serialized || targetChatId,
+          recovered: {
+            id: { _serialized: match.id._serialized },
+            to: match.to?._serialized || targetChatId,
+          },
+          diag: null,
         };
       },
       chatId,
       content,
       sentAfter,
     );
+    const recoveredMessage = recovery?.recovered ?? (recovery?.id ? recovery : null);
     if (!recoveredMessage) {
+      if (recovery?.diag) {
+        this.logger.warn(
+          `Outbound recovery missed: ${JSON.stringify(recovery.diag)}`,
+        );
+      }
       throw new Error('WhatsApp no devolvió confirmación del mensaje enviado');
     }
     return {
