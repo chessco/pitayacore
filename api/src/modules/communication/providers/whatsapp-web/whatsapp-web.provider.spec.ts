@@ -258,4 +258,48 @@ describe('WhatsappWebProvider outgoing messages', () => {
       accepted: true,
     });
   });
+
+  it('verifies previously sent outbound messages against live WhatsApp chat history', async () => {
+    const client = {
+      ...makeClient(),
+      getChatById: jest.fn().mockResolvedValue({
+        fetchMessages: jest.fn().mockResolvedValue([
+          {
+            id: { _serialized: 'true_client@lid_msg1', fromMe: true },
+            fromMe: true,
+            body: 'Hola, tu orden REP-131 está lista https://cared.pitayacode.io/track/abc123',
+            ack: 2,
+            timestamp: 1796540000,
+          },
+        ]),
+      }),
+    };
+    client.getNumberId.mockResolvedValue({ _serialized: 'client@lid' });
+    registerClient(client as any);
+
+    await expect(
+      provider.verifyOutboundMessages(tenantId, channelId, '6441238763', [
+        {
+          id: 'log-1',
+          content: 'Otro texto\nhttps://cared.pitayacode.io/track/abc123',
+        },
+        {
+          id: 'log-2',
+          content: 'Mensaje que nunca se envió',
+        },
+      ]),
+    ).resolves.toEqual([
+      {
+        id: 'log-1',
+        found: true,
+        ack: 2,
+        messageId: 'true_client@lid_msg1',
+        timestamp: 1796540000,
+      },
+      {
+        id: 'log-2',
+        found: false,
+      },
+    ]);
+  });
 });

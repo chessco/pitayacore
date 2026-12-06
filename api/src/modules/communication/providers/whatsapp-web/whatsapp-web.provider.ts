@@ -408,6 +408,84 @@ export class WhatsappWebProvider
       : { registered: false };
   }
 
+  /**
+   * Read-only check against the live WhatsApp Web chat history to verify
+   * whether previously sent outbound messages exist on WhatsApp and their ACK.
+   */
+  async verifyOutboundMessages(
+    tenantId: string,
+    channelId: string,
+    to: string,
+    items: Array<{ id: string; content: string }>,
+  ): Promise<
+    Array<{
+      id: string;
+      found: boolean;
+      ack?: number;
+      messageId?: string;
+      timestamp?: number;
+    }>
+  > {
+    const clientKey = `${tenantId}:${channelId}`;
+    const client = this.clients.get(clientKey);
+    if (!client) {
+      throw new Error(
+        `No active WhatsApp client for tenant ${tenantId}, channel ${channelId}`,
+      );
+    }
+
+    let chatId: string;
+    try {
+      chatId = await this.resolveChatId(client, to);
+    } catch {
+      return items.map((item) => ({ id: item.id, found: false }));
+    }
+
+    let messages: Message[] = [];
+    try {
+      const chat = await client.getChatById(chatId);
+      messages = await chat.fetchMessages({ limit: 50 });
+    } catch {
+      return items.map((item) => ({ id: item.id, found: false }));
+    }
+
+    const outbound = messages.filter((msg) => {
+      const msgId = msg?.id?._serialized || '';
+      return (
+        Boolean((msg as any)?.fromMe) ||
+        Boolean(msg?.id?.fromMe) ||
+        msgId.startsWith('true_')
+      );
+    });
+
+    const normalize = (value: string) => value.replace(/\s+/g, ' ').trim();
+
+    return items.map((item) => {
+      const expected = normalize(item.content || '');
+      if (!expected) return { id: item.id, found: false };
+
+      const trackMatch = expected.match(/https?:\/\/\S+\/track\/[a-z0-9]+/i);
+      const trackUrl = trackMatch ? trackMatch[0].toLowerCase() : null;
+
+      const match = [...outbound].reverse().find((msg) => {
+        const body = normalize(msg.body || (msg as any).caption || '');
+        if (!body) return false;
+        if (body === expected) return true;
+        if (trackUrl && body.toLowerCase().includes(trackUrl)) return true;
+        return false;
+      });
+
+      if (!match) return { id: item.id, found: false };
+      return {
+        id: item.id,
+        found: true,
+        ack: typeof match.ack === 'number' ? match.ack : 1,
+        messageId: match.id?._serialized,
+        timestamp: match.timestamp,
+      };
+    });
+  }
+
   private registerEvents(tenantId: string, channelId: string, client: Client) {
     const clientKey = `${tenantId}:${channelId}`;
 

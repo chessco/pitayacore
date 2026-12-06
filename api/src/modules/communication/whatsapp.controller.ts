@@ -248,4 +248,40 @@ export class WhatsAppController {
       };
     }
   }
+
+  @Post('verify-outbound')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(ApiKeyGuard)
+  async verifyOutboundMessages(
+    @Headers('x-tenant-id') tenantId: string,
+    @Body()
+    body: {
+      to: string;
+      items: Array<{ id: string; content: string }>;
+    },
+  ) {
+    if (!tenantId) {
+      throw new BadRequestException('El encabezado x-tenant-id es requerido');
+    }
+    if (!body?.to || !Array.isArray(body?.items)) {
+      throw new BadRequestException(
+        'Los campos "to" e "items" son requeridos en el cuerpo',
+      );
+    }
+
+    const channelId = this.whatsappProvider.getFirstReadyChannel(tenantId);
+    if (!channelId) {
+      throw new BadRequestException(
+        `No hay ningún canal de WhatsApp activo/vinculado (READY) para el tenant ${tenantId}.`,
+      );
+    }
+
+    const results = await this.whatsappProvider.verifyOutboundMessages(
+      tenantId,
+      channelId,
+      body.to,
+      body.items,
+    );
+    return { success: true, results };
+  }
 }
